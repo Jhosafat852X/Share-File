@@ -99,15 +99,15 @@ function sendFileToUser(userId, userName) {
 
 socket.on('incomingFile', (data) => {
     console.log('✓ Archivo entrante:', data.fileName, 'de:', data.fromName);
-    showIncomingFileNotification(data.fromName, data.fileName, data.message, data.fromUserId);
+    showIncomingFileNotification(data.fromName, data.fileName, data.message, data.fromUserId, data.fileData);
 });
 
 socket.on('fileAccepted', (data) => {
-    alert(`✓ ${data.toName} aceptó tu archivo: ${data.fileName}`);
+    console.log(`✓ ${data.toName} aceptó tu archivo: ${data.fileName}`);
 });
 
 socket.on('fileRejected', (data) => {
-    alert(`✗ ${data.toName} rechazó tu archivo: ${data.fileName}`);
+    console.log(`✗ ${data.toName} rechazó tu archivo: ${data.fileName}`);
 });
 
 socket.on('disconnect', () => {
@@ -168,6 +168,10 @@ const fileModal = document.getElementById("fileModal");
 const closeFileModal = document.getElementById("closeFileModal");
 const fileForm = document.getElementById("fileForm");
 const userName = document.getElementById("userName");
+const fileDropArea = document.getElementById("fileDropArea");
+const fileInput = document.getElementById("fileInput");
+const fileSelectedInfo = document.getElementById("fileSelectedInfo");
+const selectedFileName = document.getElementById("selectedFileName");
 let currentUserId = null;
 
 // Cerrar modal (boton X)
@@ -182,11 +186,55 @@ window.addEventListener("click", (e) => {
     }
 });
 
+// Click en el área de drop para abrir selector
+fileDropArea.addEventListener("click", (e) => {
+    if (e.target !== fileInput) {
+        fileInput.click();
+    }
+});
+
+// Cuando se selecciona un archivo
+fileInput.addEventListener("change", (e) => {
+    if (e.target.files.length > 0) {
+        const file = e.target.files[0];
+        selectedFileName.textContent = file.name;
+        fileDropArea.style.display = "none";
+        fileSelectedInfo.style.display = "block";
+    }
+});
+
+// Drag and Drop
+fileDropArea.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    fileDropArea.classList.add("drag-over");
+});
+
+fileDropArea.addEventListener("dragleave", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    fileDropArea.classList.remove("drag-over");
+});
+
+fileDropArea.addEventListener("drop", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    fileDropArea.classList.remove("drag-over");
+    
+    const files = e.dataTransfer.files;
+    if (files.length > 0) {
+        fileInput.files = files;
+        const file = files[0];
+        selectedFileName.textContent = file.name;
+        fileDropArea.style.display = "none";
+        fileSelectedInfo.style.display = "block";
+    }
+});
+
 // Enviar archivo
 fileForm.addEventListener("submit", (e) => {
     e.preventDefault();
     
-    const fileInput = document.getElementById("fileInput");
     const fileMessage = document.getElementById("fileMessage");
     
     if (fileInput.files.length > 0) {
@@ -194,22 +242,109 @@ fileForm.addEventListener("submit", (e) => {
         
         // Leer el archivo
         const reader = new FileReader();
-        reader.onload = function(e) {
-            console.log('Enviando archivo:', file.name, 'a usuario:', currentUserId);
-            
-            // Enviar por Socket.io
-            socket.emit('sendFile', {
-                toUserId: currentUserId,
-                fileName: file.name,
-                message: fileMessage.value,
-                fileData: e.target.result
-            });
-            
-            alert(`Archivo "${file.name}" enviado`);
-            fileModal.classList.remove("active");
-            fileForm.reset();
+        const uploadContainer = document.getElementById('uploadProgressContainer');
+        const uploadBar = document.getElementById('uploadProgress');
+        const sendContainer = document.getElementById('sendProgressContainer');
+        const sendBar = document.getElementById('sendProgress');
+
+        // Mostrar progreso de lectura
+        uploadContainer.style.display = 'block';
+        uploadBar.style.width = '0%';
+        uploadBar.textContent = '0%';
+
+        reader.onprogress = function(ev) {
+            if (ev.lengthComputable) {
+                const pct = Math.round((ev.loaded / ev.total) * 100);
+                uploadBar.style.width = pct + '%';
+                uploadBar.textContent = pct + '%';
+            }
         };
-        
+
+        reader.onload = function(e) {
+            uploadBar.style.width = '100%';
+            uploadBar.textContent = '100%';
+
+            // Empezar progreso de envío por chunks
+            sendContainer.style.display = 'block';
+            sendBar.style.width = '0%';
+            sendBar.textContent = '0%';
+
+            (async () => {
+                const dataUrl = e.target.result; // data:*;base64,...
+                const chunkSize = 256 * 1024; // 256KB chunks
+                const totalChunks = Math.ceil(dataUrl.length / chunkSize);
+                const uploadId = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2,8);
+
+                // Intentar iniciar upload por chunks
+                let startRes = null;
+                try {
+                    startRes = await new Promise(resolve => {
+                        socket.emit('startFile', { uploadId, toUserId: currentUserId, fileName: file.name, totalChunks }, resolve);
+                        // si el servidor no responde, resolve no será llamado; pero socket.emit con callback llamará cuando el server lo haga
+                    });
+                } catch (err) {
+                    startRes = null;
+                }
+
+                // Si servidor no soporta startFile (o devolvió error), fallback a envío completo por sendFile
+                if (!startRes || !startRes.ok) {
+                    const payload = { toUserId: currentUserId, fileName: file.name, message: fileMessage.value, fileData: dataUrl };
+                    socket.emit('sendFile', payload, (response) => {
+                        sendBar.style.width = '100%';
+                        sendBar.textContent = '100%';
+                        console.log('Archivo enviado (fallback sendFile):', file.name, response);
+                        setTimeout(() => {
+                            sendContainer.style.display = 'none';
+                            uploadContainer.style.display = 'none';
+                            fileModal.classList.remove('active');
+                            fileForm.reset();
+                            fileDropArea.style.display = 'flex';
+                            fileSelectedInfo.style.display = 'none';
+                        }, 400);
+                    });
+                    return;
+                }
+
+                // Enviar chunks secuencialmente y esperar ack por cada uno
+                for (let i = 0; i < totalChunks; i++) {
+                    const chunk = dataUrl.slice(i * chunkSize, (i + 1) * chunkSize);
+                    try {
+                        // await ack
+                        await new Promise(resolve => {
+                            socket.emit('fileChunk', { uploadId, chunkIndex: i, chunkData: chunk }, (ack) => {
+                                // actualizar progreso basado en chunks acked
+                                const pct = Math.round(((i + 1) / totalChunks) * 100);
+                                sendBar.style.width = pct + '%';
+                                sendBar.textContent = pct + '%';
+                                resolve(ack);
+                            });
+                        });
+                    } catch (err) {
+                        console.error('Error enviando chunk', i, err);
+                        break;
+                    }
+                }
+
+                // Señalar fin del upload
+                await new Promise(resolve => {
+                    socket.emit('endFile', { uploadId, message: fileMessage.value }, (res) => {
+                        resolve(res);
+                    });
+                });
+
+                sendBar.style.width = '100%';
+                sendBar.textContent = '100%';
+                setTimeout(() => {
+                    sendContainer.style.display = 'none';
+                    uploadContainer.style.display = 'none';
+                    fileModal.classList.remove('active');
+                    fileForm.reset();
+                    fileDropArea.style.display = 'flex';
+                    fileSelectedInfo.style.display = 'none';
+                }, 400);
+            })();
+        };
+
         reader.readAsDataURL(file);
     }
 });
@@ -228,7 +363,7 @@ const filesList = document.getElementById("filesList");
 let receivedFiles = JSON.parse(localStorage.getItem("receivedFiles")) || [];
 let currentIncomingFile = null;
 
-function showIncomingFileNotification(sender, fileName, message, fromUserId) {
+function showIncomingFileNotification(sender, fileName, message, fromUserId, fileData) {
     console.log('Mostrando notificación:', sender, fileName);
     
     currentIncomingFile = {
@@ -236,7 +371,8 @@ function showIncomingFileNotification(sender, fileName, message, fromUserId) {
         fileName: fileName,
         message: message,
         fromUserId: fromUserId,
-        timestamp: new Date().toLocaleTimeString()
+        timestamp: new Date().toLocaleString(),
+        fileData: fileData || null
     };
     
     document.getElementById("senderName").textContent = sender;
@@ -261,9 +397,44 @@ acceptFileBtn.addEventListener("click", () => {
             fileName: currentIncomingFile.fileName
         });
         
-        alert(`✓ Archivo "${currentIncomingFile.fileName}" aceptado de ${currentIncomingFile.sender}`);
+        console.log(`✓ Archivo "${currentIncomingFile.fileName}" aceptado de ${currentIncomingFile.sender}`);
         updateFilesPanel();
         incomingFileModal.classList.remove("active");
+        
+        // Descargar automáticamente si está habilitado
+        const autoDownloadEnabled = localStorage.getItem("autoDownload") === "true";
+        if (autoDownloadEnabled) {
+            const fileIndex = receivedFiles.length - 1;
+            // Mostrar progreso breve en el modal entrante
+            const receiveContainer = document.getElementById('receiveProgressContainer');
+            const receiveBar = document.getElementById('receiveProgress');
+            if (receiveContainer && receiveBar) {
+                receiveContainer.style.display = 'block';
+                receiveBar.style.width = '0%';
+                receiveBar.textContent = '0%';
+                let r = 0;
+                const rInterval = setInterval(() => {
+                    r = Math.min(70, r + 12);
+                    receiveBar.style.width = r + '%';
+                    receiveBar.textContent = r + '%';
+                    if (r >= 70) clearInterval(rInterval);
+                }, 180);
+                setTimeout(() => {
+                    // Completar y ocultar el progreso del modal antes de descargar en el panel
+                    clearInterval(rInterval);
+                    receiveBar.style.width = '100%';
+                    receiveBar.textContent = '100%';
+                    setTimeout(() => {
+                        receiveContainer.style.display = 'none';
+                        receiveBar.style.width = '0%';
+                        receiveBar.textContent = '0%';
+                    }, 300);
+                    downloadFile(fileIndex);
+                }, 700);
+            } else {
+                setTimeout(() => downloadFile(fileIndex), 500);
+            }
+        }
     }
 });
 
@@ -275,7 +446,7 @@ rejectFileBtn.addEventListener("click", () => {
             fileName: currentIncomingFile.fileName
         });
         
-        alert(`✗ Rechazaste el archivo "${currentIncomingFile.fileName}" de ${currentIncomingFile.sender}`);
+        console.log(`✗ Rechazaste el archivo "${currentIncomingFile.fileName}" de ${currentIncomingFile.sender}`);
         incomingFileModal.classList.remove("active");
     }
 });
@@ -298,11 +469,16 @@ function updateFilesPanel() {
         <div class="file-item">
             <div class="file-item-name">📄 ${file.fileName}</div>
             <div class="file-item-from">De: <strong>${file.sender}</strong></div>
-            <div class="file-item-from">Hora: ${file.timestamp}</div>
+            <div class="file-item-from">Fecha: ${file.timestamp}</div>
             ${file.message ? `<div class="file-item-from">Mensaje: ${file.message}</div>` : ''}
             <div class="file-item-actions">
                 <button class="btn-download" data-index="${index}" title="Descargar">⬇️ Descargar</button>
                 <button class="btn-delete" data-index="${index}" title="Eliminar">🗑️ Eliminar</button>
+            </div>
+            <div class="file-progress" id="fileProgress-${index}" style="display:none; margin-top:8px;">
+                <div class="progress-track">
+                    <div class="progress-bar" id="fileProgressBar-${index}" style="width:0%">0%</div>
+                </div>
             </div>
         </div>
     `).join('');
@@ -326,17 +502,42 @@ function updateFilesPanel() {
 function downloadFile(index) {
     const file = receivedFiles[index];
     if (!file) return;
-    
-    // Simular descarga del archivo
-    const element = document.createElement('a');
-    element.setAttribute('href', 'data:application/octet-stream;base64,' + btoa(file.fileName));
-    element.setAttribute('download', file.fileName);
-    element.style.display = 'none';
-    document.body.appendChild(element);
-    element.click();
-    document.body.removeChild(element);
-    
-    alert(`✓ Archivo "${file.fileName}" descargado`);
+    // Mostrar barra de progreso para esta descarga
+    const progressContainer = document.getElementById(`fileProgress-${index}`);
+    const progressBar = document.getElementById(`fileProgressBar-${index}`);
+    if (progressContainer && progressBar) {
+        progressContainer.style.display = 'block';
+        progressBar.style.width = '0%';
+        progressBar.textContent = '0%';
+
+        let pct = 0;
+        const interval = setInterval(() => {
+            pct = Math.min(100, pct + Math.floor(Math.random() * 20) + 5);
+            progressBar.style.width = pct + '%';
+            progressBar.textContent = pct + '%';
+            if (pct >= 100) {
+                    clearInterval(interval);
+
+                    // Descargar usando el fileData real si está disponible
+                    const element = document.createElement('a');
+                    const href = file.fileData || ('data:application/octet-stream;base64,' + btoa(file.fileName));
+                    element.setAttribute('href', href);
+                    element.setAttribute('download', file.fileName);
+                    element.style.display = 'none';
+                    document.body.appendChild(element);
+                    element.click();
+                    document.body.removeChild(element);
+
+                    console.log(`✓ Archivo "${file.fileName}" descargado`);
+                    setTimeout(() => {
+                        progressContainer.style.display = 'none';
+                        progressBar.style.width = '0%';
+                        progressBar.textContent = '0%';
+                    }, 600);
+                }
+            }, 250);
+            return;
+    }
 }
 
 function deleteFile(index) {
@@ -347,7 +548,7 @@ function deleteFile(index) {
         receivedFiles.splice(index, 1);
         localStorage.setItem("receivedFiles", JSON.stringify(receivedFiles));
         updateFilesPanel();
-        alert(`✓ Archivo "${file.fileName}" eliminado`);
+        console.log(`✓ Archivo "${file.fileName}" eliminado`);
     }
 }
 
@@ -616,6 +817,7 @@ function updateSessionInfo() {
 // Controles de notificaciones
 const soundEnabled = document.getElementById("soundEnabled");
 const desktopNotifications = document.getElementById("desktopNotifications");
+const autoDownload = document.getElementById("autoDownload");
 
 soundEnabled.addEventListener("change", () => {
     localStorage.setItem("soundNotifications", soundEnabled.checked);
@@ -630,12 +832,23 @@ desktopNotifications.addEventListener("change", () => {
     localStorage.setItem("desktopNotifications", desktopNotifications.checked);
 });
 
+autoDownload.addEventListener("change", () => {
+    localStorage.setItem("autoDownload", autoDownload.checked);
+});
+
 // Cargar preferencias al inicio
 if (localStorage.getItem("soundNotifications") !== null) {
     soundEnabled.checked = localStorage.getItem("soundNotifications") === "true";
 }
 if (localStorage.getItem("desktopNotifications") !== null) {
     desktopNotifications.checked = localStorage.getItem("desktopNotifications") === "true";
+}
+if (localStorage.getItem("autoDownload") !== null) {
+    autoDownload.checked = localStorage.getItem("autoDownload") === "true";
+} else {
+    // Valor por defecto: habilitado
+    localStorage.setItem("autoDownload", "true");
+    autoDownload.checked = true;
 }
 
 // Botón para limpiar historial
@@ -645,6 +858,6 @@ document.getElementById("clearStorageBtn").addEventListener("click", () => {
         localStorage.setItem("receivedFiles", JSON.stringify(receivedFiles));
         updateFilesPanel();
         updateStorageInfo();
-        alert("✓ Historial limpiado");
+        console.log("✓ Historial limpiado");
     }
 });

@@ -4,8 +4,14 @@
     <meta charset="UTF-8">
     <title>Monitor de Red</title>
 
-    <!-- Responsive iOS -->
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <!-- Responsive iOS y dispositivos móviles -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=5.0, user-scalable=yes, minimum-scale=1.0">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="theme-color" content="#0b1d26">
+    <meta name="description" content="Monitor de Red - Comparte archivos en tu red local">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-title" content="Monitor de Red">
 
     <!-- Estilos -->
     <link rel="stylesheet" href="styles.css">
@@ -86,7 +92,31 @@
             <form id="fileForm">
                 <div class="form-group">
                     <label for="fileInput">Seleccionar archivo:</label>
-                    <input type="file" id="fileInput" required>
+                    <div class="file-drop-area" id="fileDropArea">
+                        <input type="file" id="fileInput" required style="display: none;">
+                        <div class="drop-area-content">
+                            <div class="drop-icon">📁</div>
+                            <p class="drop-text">Arrastra archivo aquí o haz clic</p>
+                            <p class="drop-subtext">Máximo 100MB</p>
+                        </div>
+                    </div>
+                    <div class="file-selected" id="fileSelectedInfo" style="display: none;">
+                        <p>📄 <span id="selectedFileName">archivo.txt</span></p>
+                    </div>
+
+                    <div class="progress-container" id="uploadProgressContainer" style="display:none; margin-top:10px;">
+                        <div class="progress-track">
+                            <div class="progress-bar" id="uploadProgress" style="width:0%">0%</div>
+                        </div>
+                        <small>Cargando archivo...</small>
+                    </div>
+
+                    <div class="progress-container" id="sendProgressContainer" style="display:none; margin-top:10px;">
+                        <div class="progress-track">
+                            <div class="progress-bar" id="sendProgress" style="width:0%">0%</div>
+                        </div>
+                        <small>Enviando al servidor...</small>
+                    </div>
                 </div>
                 <div class="form-group">
                     <label for="fileMessage">Mensaje (opcional):</label>
@@ -152,6 +182,14 @@
                 <p class="file-name" id="incomingFileName">archivo.txt</p>
                 <p class="file-message" id="incomingFileMessage"></p>
             </div>
+
+            <div class="progress-container" id="receiveProgressContainer" style="display:none; margin-top:10px;">
+                <div class="progress-track">
+                    <div class="progress-bar" id="receiveProgress" style="width:0%">0%</div>
+                </div>
+                <small>Recibiendo archivo...</small>
+            </div>
+
             <div class="modal-actions">
                 <button class="btn-accept" id="acceptFileBtn">Aceptar</button>
                 <button class="btn-reject" id="rejectFileBtn">Rechazar</button>
@@ -192,6 +230,12 @@
                     <label>
                         <input type="checkbox" id="desktopNotifications">
                         <span>Notificaciones del navegador</span>
+                    </label>
+                </div>
+                <div class="settings-item">
+                    <label>
+                        <input type="checkbox" id="autoDownload" checked>
+                        <span>Descargar archivos automáticamente</span>
                     </label>
                 </div>
             </div>

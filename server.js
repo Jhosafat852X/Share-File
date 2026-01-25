@@ -22,6 +22,8 @@ app.use(express.static(path.join(__dirname)));
 
 // Almacenar usuarios conectados
 const users = {};
+// Almacenar cargas en curso (temporal en memoria)
+const uploads = {};
 
 // Eventos de Socket.io
 io.on('connection', (socket) => {
@@ -44,6 +46,7 @@ io.on('connection', (socket) => {
   });
 
   // Enviar archivo a otro usuario
+  // Legacy: recibir archivo completo (dataURL) y reenviarlo
   socket.on('sendFile', (data) => {
     const { toUserId, fileName, message, fileData } = data;
     
@@ -57,6 +60,53 @@ io.on('connection', (socket) => {
     });
 
     console.log(`Archivo "${fileName}" enviado de ${users[socket.id]?.name} a ${users[toUserId]?.name}`);
+  });
+
+  // Nuevo flujo: soporte para envíos por chunks
+  socket.on('startFile', (meta, cb) => {
+    // meta: { uploadId, toUserId, fileName, totalChunks }
+    if (!meta || !meta.uploadId) return cb && cb({ ok: false, error: 'missing_meta' });
+    uploads[meta.uploadId] = {
+      fromUserId: socket.id,
+      toUserId: meta.toUserId,
+      fileName: meta.fileName,
+      totalChunks: meta.totalChunks,
+      chunks: []
+    };
+    cb && cb({ ok: true });
+  });
+
+  socket.on('fileChunk', (data, cb) => {
+    // data: { uploadId, chunkIndex, chunkData }
+    const u = uploads[data.uploadId];
+    if (!u) return cb && cb({ ok: false, error: 'unknown_upload' });
+    u.chunks[data.chunkIndex] = data.chunkData;
+    // Ack the chunk
+    cb && cb({ ok: true, index: data.chunkIndex });
+  });
+
+  socket.on('endFile', (data, cb) => {
+    // data: { uploadId }
+    const u = uploads[data.uploadId];
+    if (!u) return cb && cb({ ok: false, error: 'unknown_upload' });
+
+    // Reunir chunks
+    const fileData = u.chunks.join('');
+
+    // Emitir al destinatario
+    io.to(u.toUserId).emit('incomingFile', {
+      fromUserId: u.fromUserId,
+      fromName: users[u.fromUserId]?.name || 'Usuario',
+      fileName: u.fileName,
+      message: data.message || '',
+      fileData: fileData
+    });
+
+    console.log(`Archivo "${u.fileName}" enviado por chunks de ${users[u.fromUserId]?.name} a ${users[u.toUserId]?.name}`);
+
+    // Limpiar
+    delete uploads[data.uploadId];
+    cb && cb({ ok: true });
   });
 
   // Aceptar archivo
